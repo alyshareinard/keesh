@@ -330,6 +330,13 @@ let chatLastSeenTimestamp = $state(0);
 		return HOUSE_RULES.find((r) => r.key === rule)?.name ?? rule;
 	}
 
+	// Players in turn order starting with whoever plays after me, so I'm last (on the right)
+	function seatOrder<T extends { id: string }>(players: T[], myId: string | null | undefined): T[] {
+		const me = players.findIndex((p) => p.id === myId);
+		if (me === -1) return players;
+		return [...players.slice(me + 1), ...players.slice(0, me + 1)];
+	}
+
 	function nextRound() {
 		client?.emit('nextRound');
 	}
@@ -769,7 +776,7 @@ let chatLastSeenTimestamp = $state(0);
 			{/if}
 
 			<div class="grid grid-cols-2 gap-2 justify-items-center sm:flex sm:flex-wrap sm:justify-center">
-				{#each [...gameState.players].sort((a, b) => a.id === gameState!.myPlayerId ? 1 : b.id === gameState!.myPlayerId ? -1 : 0) as player}
+				{#each seatOrder(gameState.players, gameState.myPlayerId) as player}
 					<div
 						class="relative flex flex-col justify-between bg-black/20 rounded-xl p-2 pr-8 sm:p-4 sm:pr-10 min-w-0 sm:min-w-[12rem] {player.isCurrent
 							? 'ring-2 ring-emerald-400'

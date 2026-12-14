@@ -8,11 +8,11 @@ const KEESH_WINDOW_MS = 10000;
 
 // Optional house rules; each can be toggled independently between rounds.
 const DEFAULT_RULES = {
-	fortyRule: false, // 4 cards worth 40+ at round end score negative
-	sixtyNine: false, // a total of 96 becomes 69 and vice versa
-	hundredRule: false, // a total of exactly 100 becomes 50
-	joker: false, // one joker (-2, or +13 for the 40 rule) is added to the deck
-	tripleJ: false // a hand of only 3-4 jacks (one may be the joker) scores 10x
+	fortyRule: true, // 4 cards worth 40+ at round end score negative
+	sixtyNine: true, // a total of 96 becomes 69 and vice versa
+	hundredRule: true, // a total of exactly 100 becomes 50
+	joker: true, // one joker (-2, or +13 for the 40 rule) is added to the deck
+	tripleJ: true // a hand of only 3-4 jacks (one may be the joker) scores 10x
 };
 const RULE_NAMES = {
 	fortyRule: '40 rule',
@@ -880,6 +880,18 @@ function selectSwapOwnCard(game, socket, cardIndex) {
 		return;
 	}
 	const choice = game.pendingChoice;
+	const chosenTarget = game.players.find((p) => p.id === choice.targetPlayerId);
+	const chosenCard = chosenTarget?.hand[choice.targetCardIndex];
+	const cardChanged = choice.type === 'lookyLookySwap' ? chosenCard !== choice.targetCard : !chosenCard;
+	if (cardChanged) {
+		// Someone snapped the chosen card mid-choice; let the player pick again.
+		choice.targetPlayerId = null;
+		choice.targetCardIndex = null;
+		choice.targetCard = undefined;
+		socket.emit('error', 'That card was snapped — choose another opponent card');
+		broadcastState(game);
+		return;
+	}
 	if (choice.type === 'blindSwap') {
 		const target = game.players.find((p) => p.id === choice.targetPlayerId);
 		if (!target) return;
@@ -1039,8 +1051,10 @@ function snapCard(game, socket, targetPlayerId, cardIndex) {
 		socket.emit('error', 'Game not in progress');
 		return;
 	}
-	if (game.pendingChoice) {
-		socket.emit('error', 'Cannot snap while another action is pending');
+	// Snaps are allowed mid-turn (e.g. while someone picks a card to peek, spy or
+	// swap), but not while a snapper is choosing a card to give away.
+	if (game.pendingChoice?.type === 'snapGive') {
+		socket.emit('error', 'Wait for the current snap to finish');
 		return;
 	}
 	if (game.discardPile.length === 0) {
@@ -1068,6 +1082,17 @@ function snapCard(game, socket, targetPlayerId, cardIndex) {
 	const card = target.hand[cardIndex];
 	if (!card) {
 		socket.emit('error', 'Empty slot');
+		return;
+	}
+	// The opponent card someone picked for a queen or red-king swap is reserved
+	// until they finish or decline the swap.
+	const choice = game.pendingChoice;
+	if (
+		(choice?.type === 'blindSwap' || choice?.type === 'lookyLookySwap') &&
+		choice.targetPlayerId === target.id &&
+		choice.targetCardIndex === cardIndex
+	) {
+		socket.emit('error', 'That card is reserved for a swap in progress');
 		return;
 	}
 	if (card.rank !== targetRank) {
@@ -1104,6 +1129,7 @@ function snapCard(game, socket, targetPlayerId, cardIndex) {
 		const savedKeeshWindow = game.keeshWindow;
 		const savedDrawnCard = game.drawnCard;
 		const savedDrawnAction = game.drawnAction;
+		const savedPendingChoice = game.pendingChoice;
 		game.currentPlayerIndex = game.players.findIndex((p) => p.id === snapper.id);
 		game.drawnCard = null;
 		game.drawnAction = null;
@@ -1117,6 +1143,7 @@ function snapCard(game, socket, targetPlayerId, cardIndex) {
 			savedKeeshWindow,
 			savedDrawnCard,
 			savedDrawnAction,
+			savedPendingChoice,
 			endGameAfterResolution
 		};
 		log(game, `${snapper.name} snapped a card and must click one of their own cards to give to ${target.name}`);
@@ -1164,7 +1191,8 @@ function selectSnapGiveCard(game, socket, cardIndex) {
 	removeCardFromHand(snapper, cardIndex);
 	target.hand[choice.targetSlotIndex] = card;
 	target.knownCards[choice.targetSlotIndex] = false;
-	game.pendingChoice = null;
+	// Hand the interrupted player back whatever action they were in the middle of.
+	game.pendingChoice = choice.savedPendingChoice || null;
 	log(game, `${snapper.name} gave a card to ${target.name}'s slot ${choice.targetSlotIndex + 1}`);
 	game.currentPlayerIndex = choice.previousPlayerIndex;
 	if (choice.savedDrawnCard) {
@@ -1294,8 +1322,9 @@ function endGame(game) {
 			if (cards.length !== 4 || p.gotPenaltyThisRound) continue;
 			const fortyTotal = cards.reduce((sum, c) => sum + (c.rank === 'Joker' ? 13 : cardPoints(c)), 0);
 			if (fortyTotal >= 40) {
-				scores[p.id] = -fortyTotal;
-				log(game, `${p.name} has 4 cards worth ${fortyTotal} — 40 rule makes it -${fortyTotal}!`);
+				// Calling keesh yourself only earns a flat -20.
+				scores[p.id] = p.id === game.keeshCallerId ? -20 : -fortyTotal;
+				log(game, `${p.name} has 4 cards worth ${fortyTotal} — 40 rule makes it ${scores[p.id]}!`);
 			}
 		}
 	}

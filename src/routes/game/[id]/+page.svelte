@@ -52,7 +52,7 @@
 	type RuleProposal = { rule: RuleKey; value: boolean; proposerId: string; approvals: string[] };
 
 	const HOUSE_RULES: { key: RuleKey; name: string; description: string }[] = [
-		{ key: 'fortyRule', name: '40 rule', description: '4 cards worth 40+ at the end of a round score that many negative points (Joker counts +13). Not available if you took a penalty card that round' },
+		{ key: 'fortyRule', name: '40 rule', description: '4 cards worth 40+ at the end of a round score that many negative points (Joker counts +13), or a flat -20 if you called keesh. Not available if you took a penalty card that round' },
 		{ key: 'sixtyNine', name: '69 rule', description: 'A total of 96 after a round flips to 69, and 69 flips to 96' },
 		{ key: 'hundredRule', name: '100 rule', description: 'A total of exactly 100 after a round drops to 50' },
 		{ key: 'joker', name: 'Joker', description: 'One Joker is added to the deck, worth -2 points' },
@@ -113,6 +113,7 @@ type GameState = {
 	let nameInput = $state('');
 	let spyNotify: { cardIndex: number; spiedBy: string } | null = $state(null);
 	let swapHighlights: { playerId: string; cardIndex: number }[] = $state([]);
+	let swapHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 	let keeshCalledBy: string | null = $state(null);
 	let keeshCalledAutomatic = $state(false);
 	let swapNotify: { cardIndex: number; swappedBy: string } | null = $state(null);
@@ -177,7 +178,8 @@ let chatLastSeenTimestamp = $state(0);
 		});
 		socket.on('swapHighlight', (slots: { playerId: string; cardIndex: number }[]) => {
 			swapHighlights = slots;
-			setTimeout(() => { swapHighlights = []; }, 2000);
+			if (swapHighlightTimer) clearTimeout(swapHighlightTimer);
+			swapHighlightTimer = setTimeout(() => { swapHighlights = []; }, 4000);
 		});
 		socket.on('keeshCalled', (r: { callerName: string; automatic?: boolean }) => {
 			keeshCalledBy = r.callerName;
@@ -811,7 +813,7 @@ let chatLastSeenTimestamp = $state(0);
 											{:else}
 												<button
 													onclick={() => handleOwnCardClick(i)}
-													class="w-10 h-14 sm:w-12 sm:h-16 bg-blue-700 rounded border hover:bg-blue-500 transition-all flex flex-col items-center justify-center touch-manipulation {swapHighlights.some((h) => h.playerId === gameState!.myPlayerId && h.cardIndex === i) ? 'border-orange-400 ring-2 ring-orange-400' : 'border-white/20'}"
+													class="w-10 h-14 sm:w-12 sm:h-16 bg-blue-700 rounded border hover:bg-blue-500 transition-all flex flex-col items-center justify-center touch-manipulation {swapHighlights.some((h) => h.playerId === gameState!.myPlayerId && h.cardIndex === i) ? 'action-highlight' : 'border-white/20'}"
 													aria-label="Card {i + 1}"
 												>
 													<span class="text-xl">🂠</span>
@@ -831,7 +833,7 @@ let chatLastSeenTimestamp = $state(0);
 											{#if occupied}
 												<button
 													onclick={() => handleOpponentCardClick(player.id, i)}
-													class="w-10 h-14 sm:w-12 sm:h-16 bg-blue-700 rounded border hover:bg-blue-500 transition-all touch-manipulation flex flex-col items-center justify-end pb-1 {swapHighlights.some((h) => h.playerId === player.id && h.cardIndex === i) ? 'border-orange-400 ring-2 ring-orange-400' : snapPending?.playerId === player.id && snapPending?.cardIndex === i ? 'border-yellow-300 ring-2 ring-yellow-300' : 'border-white/20'}"
+													class="w-10 h-14 sm:w-12 sm:h-16 bg-blue-700 rounded border hover:bg-blue-500 transition-all touch-manipulation flex flex-col items-center justify-end pb-1 {swapHighlights.some((h) => h.playerId === player.id && h.cardIndex === i) ? 'action-highlight' : snapPending?.playerId === player.id && snapPending?.cardIndex === i ? 'border-yellow-300 ring-2 ring-yellow-300' : 'border-white/20'}"
 													aria-label="Card {i + 1} from {player.name}"
 												>
 													<span class="text-xs text-white/70">{i + 1}</span>
@@ -1165,3 +1167,37 @@ let chatLastSeenTimestamp = $state(0);
 		</div>
 	</div>
 {/if}
+
+<style>
+	/* Marks the card(s) involved in the latest peek, spy or swap. */
+	:global(.action-highlight) {
+		position: relative;
+		z-index: 10;
+		border-color: #fbbf24 !important;
+		animation: action-pulse 0.8s ease-in-out 5;
+		transform: translateY(-6px) scale(1.12);
+		box-shadow:
+			0 0 0 4px #fbbf24,
+			0 0 18px 6px rgba(251, 191, 36, 0.8);
+	}
+
+	@keyframes action-pulse {
+		0%,
+		100% {
+			box-shadow:
+				0 0 0 4px #fbbf24,
+				0 0 18px 6px rgba(251, 191, 36, 0.8);
+		}
+		50% {
+			box-shadow:
+				0 0 0 6px #fde68a,
+				0 0 28px 12px rgba(251, 191, 36, 1);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		:global(.action-highlight) {
+			animation: none;
+		}
+	}
+</style>

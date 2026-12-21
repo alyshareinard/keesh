@@ -47,7 +47,7 @@
 				savedKeeshWindow?: KeeshWindow | null;
 		  };
 
-	type RuleKey = 'fortyRule' | 'sixtyNine' | 'hundredRule' | 'joker' | 'tripleJ';
+	type RuleKey = 'fortyRule' | 'sixtyNine' | 'hundredRule' | 'joker' | 'tripleJ' | 'slowPlay';
 	type Rules = Record<RuleKey, boolean>;
 	type RuleProposal = { rule: RuleKey; value: boolean; proposerId: string; approvals: string[] };
 
@@ -56,7 +56,8 @@
 		{ key: 'sixtyNine', name: '69 rule', description: 'A total of 96 after a round flips to 69, and 69 flips to 96' },
 		{ key: 'hundredRule', name: '100 rule', description: 'A total of exactly 100 after a round drops to 50' },
 		{ key: 'joker', name: 'Joker', description: 'One Joker is added to the deck, worth -2 points' },
-		{ key: 'tripleJ', name: 'TripleJ', description: 'A final hand of only 3 or 4 Jacks (one can be the Joker) scores 10× its points. Not available if you took a penalty card that round' }
+		{ key: 'tripleJ', name: 'TripleJ', description: 'A final hand of only 3 or 4 Jacks (one can be the Joker) scores 10× its points. Not available if you took a penalty card that round' },
+		{ key: 'slowPlay', name: 'Slow play', description: 'Every timer is doubled (20-second keesh and final snap windows, 6-second peeks), and each turn is followed by at least a 5-second pause' }
 	];
 
 	type KeeshWindow = {
@@ -82,6 +83,7 @@ type GameState = {
 		drawnCard: Card | null;
 		drawnAction: DrawnAction;
 		pendingChoice: PendingChoice | null;
+		nextTurnInMs: number;
 		players: PlayerPublic[];
 		currentPlayerId: string | null;
 		dealerPlayerId: string | null;
@@ -118,6 +120,8 @@ type GameState = {
 	let keeshCalledAutomatic = $state(false);
 	let swapNotify: { cardIndex: number; swappedBy: string } | null = $state(null);
 	let pendingEndGameCountdown = $state(0);
+	let nextTurnCountdown = $state(0);
+	let largeText = $state(false);
 	let drawnCardInfo: Card | null = $state(null);
 	let confirmRemovePlayerId: string | null = $state(null);
 	let snapPending: { playerId: string; cardIndex: number } | null = $state(null);
@@ -129,7 +133,45 @@ let chatInput = $state('');
 let chatUnreadCount = $state(0);
 let chatLastSeenTimestamp = $state(0);
 
+	function slowFactor() {
+		return gameState?.rules?.slowPlay ? 2 : 1;
+	}
+
+	function toggleLargeText() {
+		largeText = !largeText;
+		localStorage.setItem('keesh-large-text', largeText ? '1' : '0');
+	}
+
+	// Larger text is a per-player choice: scale the whole page (text and cards)
+	$effect(() => {
+		document.documentElement.style.fontSize = largeText ? '125%' : '';
+		return () => {
+			document.documentElement.style.fontSize = '';
+		};
+	});
+
+	// Slow play pause between turns: count down locally from the server's remaining time
+	$effect(() => {
+		const ms = gameState?.nextTurnInMs ?? 0;
+		if (ms <= 0) {
+			nextTurnCountdown = 0;
+			return;
+		}
+		const endsAt = Date.now() + ms;
+		const update = () => {
+			// Use a local value: reading nextTurnCountdown here would make this
+			// effect depend on it and restart the countdown on every tick.
+			const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+			nextTurnCountdown = left;
+			if (left === 0) clearInterval(interval);
+		};
+		const interval = setInterval(update, 250);
+		update();
+		return () => clearInterval(interval);
+	});
+
 	onMount(async () => {
+		largeText = localStorage.getItem('keesh-large-text') === '1';
 		const socket = await getSocket();
 		client = socket;
 		if (!socket) return;
@@ -143,7 +185,7 @@ let chatLastSeenTimestamp = $state(0);
 		});
 		socket.on('snapPenalty', (data) => {
 			snapPenaltyNotify = data;
-			setTimeout(() => { snapPenaltyNotify = null; }, 4000);
+			setTimeout(() => { snapPenaltyNotify = null; }, 4000 * slowFactor());
 		});
 		socket.on('disconnect', () => {
 			connected = false;
@@ -174,17 +216,17 @@ let chatLastSeenTimestamp = $state(0);
 		});
 		socket.on('spyNotify', (r: { cardIndex: number; spiedBy: string }) => {
 			spyNotify = r;
-			setTimeout(() => { spyNotify = null; }, 4000);
+			setTimeout(() => { spyNotify = null; }, 4000 * slowFactor());
 		});
 		socket.on('swapHighlight', (slots: { playerId: string; cardIndex: number }[]) => {
 			swapHighlights = slots;
 			if (swapHighlightTimer) clearTimeout(swapHighlightTimer);
-			swapHighlightTimer = setTimeout(() => { swapHighlights = []; }, 4000);
+			swapHighlightTimer = setTimeout(() => { swapHighlights = []; }, 4000 * slowFactor());
 		});
 		socket.on('keeshCalled', (r: { callerName: string; automatic?: boolean }) => {
 			keeshCalledBy = r.callerName;
 			keeshCalledAutomatic = !!r.automatic;
-			setTimeout(() => { keeshCalledBy = null; }, 6000);
+			setTimeout(() => { keeshCalledBy = null; }, 6000 * slowFactor());
 		});
 		socket.on('swapNotify', (r: { cardIndex: number; swappedBy: string }) => {
 			swapNotify = r;
@@ -460,6 +502,7 @@ let chatLastSeenTimestamp = $state(0);
 		}
 		if (g.keeshWindow?.playerId === g.myPlayerId) return 'Call Keesh now or pass';
 		if (g.drawnCard) return 'Your turn: choose an action with the drawn card';
+		if (nextTurnCountdown > 0) return `Your turn starts in ${nextTurnCountdown}…`;
 		return 'Your turn: draw a card';
 	}
 
@@ -589,10 +632,17 @@ let chatLastSeenTimestamp = $state(0);
 {/snippet}
 
 <div class="min-h-screen flex flex-col bg-green-900 text-white">
-	<header class="flex items-center justify-between p-4 bg-black/20">
+	<header class="flex flex-wrap items-center justify-between gap-2 p-4 bg-black/20">
 		<h1 class="font-bold text-lg">Room: {roomId}</h1>
-		<div class="flex items-center gap-3">
+		<div class="flex flex-wrap items-center justify-end gap-3">
 			<span class="text-emerald-100">{playerName}</span>
+			<button
+				onclick={toggleLargeText}
+				class="px-2 py-1 rounded font-bold transition-colors touch-manipulation {largeText ? 'bg-amber-400 text-black' : 'bg-black/30 hover:bg-black/40 text-emerald-100'}"
+				aria-label="Larger text"
+				aria-pressed={largeText}
+				title="Larger text"
+			>Aa</button>
 			<span
 				class="text-xs uppercase tracking-wider {connected ? 'text-emerald-400' : 'text-red-400'}"
 			>
@@ -925,9 +975,10 @@ let chatLastSeenTimestamp = $state(0);
 					<div class="flex flex-wrap gap-2">
 						<button
 							onclick={draw}
-							class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg font-semibold shadow transition-colors touch-manipulation"
+							disabled={nextTurnCountdown > 0}
+							class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-emerald-900 disabled:text-white/60 rounded-lg font-semibold shadow transition-colors touch-manipulation"
 						>
-							Draw card
+							{nextTurnCountdown > 0 ? `Draw card in ${nextTurnCountdown}…` : 'Draw card'}
 						</button>
 					</div>
 				{/if}

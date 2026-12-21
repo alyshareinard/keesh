@@ -12,14 +12,25 @@ const DEFAULT_RULES = {
 	sixtyNine: true, // a total of 96 becomes 69 and vice versa
 	hundredRule: true, // a total of exactly 100 becomes 50
 	joker: true, // one joker (-2, or +13 for the 40 rule) is added to the deck
-	tripleJ: true // a hand of only 3-4 jacks (one may be the joker) scores 10x
+	tripleJ: true, // a hand of only 3-4 jacks (one may be the joker) scores 10x
+	slowPlay: false // every timer is doubled and there's a pause between turns
 };
+const TURN_GAP_MS = 5000; // slow play: minimum pause after a turn before the next draw
+
+function slowFactor(game) {
+	return game.rules?.slowPlay ? 2 : 1;
+}
+
+function keeshWindowMs(game) {
+	return KEESH_WINDOW_MS * slowFactor(game);
+}
 const RULE_NAMES = {
 	fortyRule: '40 rule',
 	sixtyNine: '69 rule',
 	hundredRule: '100 rule',
 	joker: 'Joker',
-	tripleJ: 'TripleJ rule'
+	tripleJ: 'TripleJ rule',
+	slowPlay: 'Slow play rule'
 };
 
 function createDeck() {
@@ -192,6 +203,7 @@ function getStateForPlayer(game, playerId) {
 		drawnCard: game.drawnCard && isCurrent ? game.drawnCard : null,
 		drawnAction: game.drawnCard && isCurrent ? game.drawnAction : null,
 		pendingChoice: game.pendingChoice?.playerId === playerId ? game.pendingChoice : null,
+		nextTurnInMs: game.nextTurnAt ? Math.max(0, game.nextTurnAt - Date.now()) : 0,
 		players: game.players.map((p) => ({
 			id: p.id,
 			name: p.name,
@@ -494,7 +506,7 @@ function lookAtCard(game, socket, cardIndex) {
 	player.knownCards[cardIndex] = false;
 	player.looked = true;
 	log(game, `${player.name} looked at their card ${cardIndex + 1}`);
-	socket.emit('peekReveal', { cardIndex, card: player.hand[cardIndex], duration: 3000 });
+	socket.emit('peekReveal', { cardIndex, card: player.hand[cardIndex], duration: 3000 * slowFactor(game) });
 	broadcastSwapHighlight(game, [{ playerId: player.id, cardIndex }]);
 	if (game.players.every((p) => p.looked)) {
 		game.status = 'playing';
@@ -538,21 +550,26 @@ function nextPlayer(game) {
 }
 
 function startEndGameDelay(game) {
+	const ms = 10000 * slowFactor(game);
 	game.pendingEndGame = {
-		endsAt: Date.now() + 10000,
+		endsAt: Date.now() + ms,
 		timer: setTimeout(() => {
 			if (game.pendingEndGame) {
 				game.pendingEndGame = null;
 				endGame(game);
 			}
-		}, 10000)
+		}, ms)
 	};
-	log(game, 'Final snap window: 10 seconds to snap');
+	log(game, `Final snap window: ${ms / 1000} seconds to snap`);
 	broadcastState(game);
 }
 
 function finishTurnWithKeeshWindow(game, playerId) {
-	game.keeshWindow = { playerId: playerId, expiresAt: Date.now() + KEESH_WINDOW_MS };
+	const ms = keeshWindowMs(game);
+	game.keeshWindow = { playerId: playerId, expiresAt: Date.now() + ms };
+	// Slow play: the next player can't draw until a few seconds after this turn
+	// ends, even if the keesh window is passed straight away.
+	game.nextTurnAt = game.rules?.slowPlay ? Date.now() + TURN_GAP_MS : null;
 	broadcastState(game);
 	setTimeout(() => {
 		if (game.keeshWindow && game.keeshWindow.playerId === playerId) {
@@ -560,7 +577,7 @@ function finishTurnWithKeeshWindow(game, playerId) {
 			nextPlayer(game);
 			broadcastState(game);
 		}
-	}, KEESH_WINDOW_MS);
+	}, ms);
 }
 
 function ensureDeck(game) {
@@ -621,6 +638,10 @@ function drawCard(game, socket) {
 	}
 	if (game.keeshWindow) {
 		socket.emit('error', 'Wait for the keesh window to close');
+		return;
+	}
+	if (game.nextTurnAt && Date.now() < game.nextTurnAt) {
+		socket.emit('error', 'Your turn starts in a moment');
 		return;
 	}
 	ensureDeck(game);
@@ -750,7 +771,7 @@ function peekCard(game, socket, cardIndex) {
 	game.pendingChoice = null;
 	player.knownCards[cardIndex] = false;
 	log(game, `${player.name} peeked at their card ${cardIndex + 1}`);
-	player.socket.emit('peekReveal', { cardIndex, card: player.hand[cardIndex], duration: 3000 });
+	player.socket.emit('peekReveal', { cardIndex, card: player.hand[cardIndex], duration: 3000 * slowFactor(game) });
 	broadcastSwapHighlight(game, [{ playerId: player.id, cardIndex }]);
 	finishTurnWithKeeshWindow(game, player.id);
 }
@@ -790,7 +811,7 @@ function spyCard(game, socket, targetPlayerId, cardIndex) {
 		playerId: targetPlayerId,
 		cardIndex,
 		card: target.hand[cardIndex],
-		duration: 3000
+		duration: 3000 * slowFactor(game)
 	});
 	target.socket.emit('spyNotify', { cardIndex, spiedBy: player.name });
 	log(game, `${player.name} spied on ${target.name}'s card ${cardIndex + 1}`);
@@ -962,7 +983,7 @@ function selectSwapOpponentCard(game, socket, targetPlayerId, cardIndex) {
 			playerId: target.id,
 			cardIndex,
 			card: target.hand[cardIndex],
-			duration: 3000
+			duration: 3000 * slowFactor(game)
 		});
 		log(game, `${player.name} peeked at ${target.name}'s card ${cardIndex + 1} and is deciding`);
 		broadcastSwapHighlight(game, [{ playerId: target.id, cardIndex }]);
@@ -1030,7 +1051,8 @@ function checkAutomaticKeesh(game, player) {
 		callKeeshAutomatic(game, player, true, { anchorId: currentPlayer(game).id, advanceTurn: false });
 		return;
 	}
-	game.keeshWindow = { playerId: player.id, expiresAt: Date.now() + KEESH_WINDOW_MS };
+	const ms = keeshWindowMs(game);
+	game.keeshWindow = { playerId: player.id, expiresAt: Date.now() + ms };
 	log(game, `${player.name} has no cards left — they can call keesh for the bonus!`);
 	broadcastState(game);
 	setTimeout(() => {
@@ -1041,7 +1063,7 @@ function checkAutomaticKeesh(game, player) {
 				broadcastState(game);
 			}
 		}
-	}, KEESH_WINDOW_MS);
+	}, ms);
 }
 
 function snapCard(game, socket, targetPlayerId, cardIndex) {

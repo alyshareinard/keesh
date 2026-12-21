@@ -372,6 +372,12 @@ let chatLastSeenTimestamp = $state(0);
 		return HOUSE_RULES.find((r) => r.key === rule)?.name ?? rule;
 	}
 
+	// There are no accounts, so the top donor is recognised by the start of their name
+	const TOP_DONOR_NAME = 'yvette';
+	function isTopDonor(name: string) {
+		return name.trim().toLowerCase().startsWith(TOP_DONOR_NAME);
+	}
+
 	// Players in turn order starting with whoever plays after me, so I'm last (on the right)
 	function seatOrder<T extends { id: string }>(players: T[], myId: string | null | undefined): T[] {
 		const me = players.findIndex((p) => p.id === myId);
@@ -830,11 +836,22 @@ let chatLastSeenTimestamp = $state(0);
 					<div
 						class="relative flex flex-col justify-between bg-black/20 rounded-xl p-2 pr-8 sm:p-4 sm:pr-10 min-w-0 sm:min-w-[12rem] {player.isCurrent
 							? 'ring-2 ring-emerald-400'
-							: ''}"
+							: ''} {isTopDonor(player.name) ? 'top-donor' : ''}"
 					>
+						{#if isTopDonor(player.name)}
+							<div class="pointer-events-none absolute inset-0" aria-hidden="true">
+								<span class="donor-crown">👑</span>
+								<span class="donor-sparkle" style="top: 45%; right: 0.4rem">✨</span>
+								<span class="donor-sparkle" style="bottom: -0.5rem; right: 22%; animation-delay: 0.7s">✨</span>
+								<span class="donor-sparkle" style="bottom: 0.6rem; right: 0.6rem; animation-delay: 1.4s">✨</span>
+							</div>
+						{/if}
 						<h2 class="font-bold mb-2 flex items-center gap-2 flex-wrap">
 							{player.name}
 							{player.id === gameState.myPlayerId ? '(you)' : ''}
+							{#if isTopDonor(player.name)}
+								<span class="text-xs bg-amber-300 text-amber-950 px-1.5 py-0.5 rounded">Top donor</span>
+							{/if}
 							{#if gameState.totalScores[player.id] !== undefined}
 								<span class="text-xs bg-emerald-500/30 text-emerald-200 px-1.5 py-0.5 rounded">
 									{gameState.totalScores[player.id]} pts
@@ -1253,8 +1270,42 @@ let chatLastSeenTimestamp = $state(0);
 		}
 	}
 
+	/* Gold border rather than a ring, which marks whose turn it is */
+	.top-donor {
+		border: 2px solid #fbbf24;
+	}
+
+	.donor-crown {
+		position: absolute;
+		top: -1.1rem;
+		left: -0.6rem;
+		font-size: 1.6rem;
+		line-height: 1;
+		transform: rotate(-20deg);
+	}
+
+	.donor-sparkle {
+		position: absolute;
+		font-size: 1rem;
+		line-height: 1;
+		animation: donor-twinkle 2.1s ease-in-out infinite;
+	}
+
+	@keyframes donor-twinkle {
+		0%,
+		100% {
+			opacity: 0.15;
+			transform: scale(0.6);
+		}
+		50% {
+			opacity: 1;
+			transform: scale(1.15);
+		}
+	}
+
 	@media (prefers-reduced-motion: reduce) {
-		:global(.action-highlight) {
+		:global(.action-highlight),
+		.donor-sparkle {
 			animation: none;
 		}
 	}
